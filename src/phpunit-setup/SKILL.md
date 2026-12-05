@@ -32,13 +32,13 @@ description: |
    - `bootstrap="tests/bootstrap.php"`、`cacheDirectory=".phpunit.cache"`
    - `failOnWarning` `failOnNotice` `failOnDeprecation` を `true`
    - testsuite `Unit`（`tests/Unit`）と `Feature`（`tests/Feature`）
-   - `<source><include><directory>app</directory></include></source>`
+   - `<source><include><directory>{アプリ側コードのディレクトリ}</directory></include></source>`
 5. **tests/bootstrap.php**: 次の順で書く。
    1. `vendor/autoload.php` を読み込む
-   2. テスト用認証環境変数を `putenv()` で固定する。定数にしておくと Feature テストのサーバー起動時にも渡せる
-   3. エントリポイントになるファイルを読み込む
+   2. テストに必要な環境変数（認証情報など）を `putenv()` で固定する。定数にしておくと Feature テストのサーバー起動時にも渡せる
+   3. autoload の対象外で、テスト対象の関数を定義しているファイルがあれば読み込む
 6. **除外設定**: `.gitignore`に`/.phpunit.cache/`、`.dockerignore`があれば`.phpunit.cache`と`.phpunit.result.cache`を追加。
-7. **Docker**: `Dockerfile`の`dev`ステージで`composer install`。`docker-compose.yml`は`/app/vendor`を匿名ボリュームにしてホストの `vendor/`で上書きされないようにする。`prod`ステージは`vendor/`と `tests/`を含めない。
+7. **Docker**: `Dockerfile`の`dev`ステージで`composer install`。`docker-compose.yml`はコンテナ内の`vendor/`（例: `/app/vendor`）を匿名ボリュームにしてホストの `vendor/`で上書きされないようにする。`prod`ステージは`vendor/`と `tests/`を含めない。
 8. **CI**（`.github/workflows/phpunit.yml`）:
    - `container: php:${{ matrix.php-version }}-cli`、matrixは `composer.json`の下限から最新まで
    - `git`, `unzip`を`apt`で入れ、ComposerをバージョンとSHA256を固定して導入
@@ -62,7 +62,7 @@ description: |
    - 例外の送出条件
    - 副作用: `exit` `header()` `http_response_code()` `error_log()` `putenv()`/`getenv()`
    - 状態: `static` 変数、`global` / `$GLOBALS`、読み込み時に実行されるトップレベルのコード
-   - セキュリティ: 認証の成功・失敗、未知ユーザー、パストラバーサル、タイミング差（REVIEW.md の OWASP ASVS 観点）
+   - セキュリティ: OWASP ASVSの観点を含めること。入力値の検証、認証・認可、暗号化、セッション管理、CSRF/XSS/SQLインジェクション対策など。
 2. **ケース一覧を先に作る**: 「対象 / 条件 / 期待結果 / 種別（下表）」の表にまとめ、正常系・異常系・境界値の漏れを確認してからコードを書く。
 
 | 対象の性質 | 種別 | 置き場所 | 書き方 |
@@ -72,14 +72,15 @@ description: |
 | 例外を投げる | Unit | `tests/Unit` | `expectException()` を呼び出しより前に置く |
 | `exit` / `header()` / ステータスコードを伴う経路（認証失敗、404） | Feature | `tests/Feature` | PHP組み込みサーバーを起動し HTTPで検証 |
 | 読み込み時に実行されるコード | Unit / Feature | 両方 | `proc_open()`で子プロセスを起動し終了コードを見る、または環境変数を変えてサーバーを起動 |
-| 本番イメージでの振る舞い | E2E | `tests/e2e/*.hurl` | PHPUnit の範囲外 |
+| 本番イメージでの振る舞い | E2E | 既存の E2E テスト | PHPUnit の範囲外 |
 
 ## テストコードの作成
 
 ### 共通の規約
 
 - `namespace Tests\Unit;` / `namespace Tests\Feature;`、`final class XxxTest extends TestCase`
-- クラスに docblock を付け、対象ファイルと、別プロセス実行などの理由を書く（REVIEW.md の Readability）
+- クラスに docblock を付け、対象ファイルと、別プロセス実行などの理由を書く
+- 可読性: phpDocumentor形式のドキュメントコメントを付け、必要な箇所に型ヒントを指定する
 - メソッド名は振る舞いを表す英語（`testReturnsNotFoundForUnknownRoute`）、戻り値型 `: void`
 - 準備・実行・検証を空行で分ける
 - 比較は厳密な `assertSame()`。JSON は `assertJsonStringEqualsJsonString()`
@@ -113,12 +114,12 @@ public function testReturnsNameForKnownId(int $id, string $name): void
 ### 例外
 
 ```php
-#[DataProvider('invalidEnvProvider')]
-public function testThrowsForInvalidEnv(array $hashes, array $env): void
+#[DataProvider('invalidConfigProvider')]
+public function testThrowsForInvalidConfig(array $config): void
 {
-   $this->expectException(RuntimeException::class);
+   $this->expectException(InvalidArgumentException::class);
 
-   addEnvAccount($hashes, $env);
+   loadConfig($config);
 }
 ```
 
@@ -137,7 +138,7 @@ public function testTranslatesToJapanese(): void
 
 ### HTTP経由（Feature）
 
-- `setUpBeforeClass()`で空きポートを探して`proc_open([PHP_BINARY, '-S', '127.0.0.1:' . $port, '-t', 'public'], ...)`で起動し、接続できるまで待つ。`tearDownAfterClass()`で `proc_terminate()` + `proc_close()` する。
+- `setUpBeforeClass()`で空きポートを探して`proc_open([PHP_BINARY, '-S', '127.0.0.1:' . $port, '-t', $docRoot], ...)`（`$docRoot`はドキュメントルート、例: `public`）で起動し、接続できるまで待つ。`tearDownAfterClass()`で `proc_terminate()` + `proc_close()` する。
 - stdout / stderr の破棄先はOSで分ける（Windows は `NUL`、それ以外は `/dev/null`）。
 - リクエストはcurlで送り、ステータス・ヘッダー・本文をすべて検証する。
 
@@ -157,12 +158,12 @@ public function testRejectsRequestWithoutCredentials(): void
 ### 子プロセスの終了コード
 
 ```php
-public function testCliExitsNonZeroForInvalidEnv(): void
+public function testCliExitsNonZeroWithoutRequiredEnv(): void
 {
-   $env = array_merge(getenv(), ['HOVELAPI_AUTH_USER' => 'alice']);
-   unset($env['HOVELAPI_AUTH_PASSWORD_HASH']);
+   $env = getenv();
+   unset($env['APP_REQUIRED_SETTING']);
    $null = PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null';
-   $command = [PHP_BINARY, dirname(__DIR__, 2) . '/app/framework/auth.php'];
+   $command = [PHP_BINARY, dirname(__DIR__, 2) . '/bin/console.php'];
 
    $process = proc_open($command, [1 => ['file', $null, 'w'], 2 => ['file', $null, 'w']], $pipes, null, $env);
 
@@ -174,11 +175,5 @@ public function testCliExitsNonZeroForInvalidEnv(): void
 
 - **`exit`と終了コード**: PHPの`exit('文字列')`は終了コード0。bootstrap中に文字列付き`exit`が走ると、テスト0件のまま成功扱いになりCIがgreenになる。終了コードの確認を必ず行う。
 - **厳格設定**: `failOnWarning`等を有効にしているため、Warning / Notice / Deprecation が1件でも出ると失敗する。導入時点で既存コードから出るものを確認しておく。
-- **PHP バージョン整合**: `composer.lock`はローカルのPHPで解決される。CI matrixの最低バージョンでもinstallできることを確認する（`config.platform` 未設定のため）。
+- **PHP バージョン整合**: `composer.lock`はローカルのPHPで解決される。`config.platform`を設定していない場合は、CI matrixの最低バージョンでもinstallできることを確認する。
 - **コンテナジョブのシェル**: `container:`指定のジョブでは`run`の既定シェルが`sh`。`mapfile`や`<<<`などbash構文を使うステップには`shell: bash`を付ける。
-
-## 評価の観点
-
-- セキュリティ: OWASP ASVSの観点を含めること。
-- ユーザビリティ: Lighthouseの「アクセシビリティ（Accessibility）」および「ベストプラクティス（Best Practices）」の各カテゴリにおいて、スコア100を獲得していることを評価基準とする。
-- 可読性: コードにphpDocumentor形式のドキュメントコメントが含まれているか、また必要な箇所に型ヒントが指定されているかを評価基準とする。

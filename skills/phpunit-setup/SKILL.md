@@ -32,13 +32,13 @@ Before starting, re-check the latest version with `composer show -a phpunit/phpu
    - `bootstrap="tests/bootstrap.php"`, `cacheDirectory=".phpunit.cache"`
    - Set `failOnWarning` `failOnNotice` `failOnDeprecation` to `true`
    - testsuites `Unit` (`tests/Unit`) and `Feature` (`tests/Feature`)
-   - `<source><include><directory>app</directory></include></source>`
+   - `<source><include><directory>{application code directory}</directory></include></source>`
 5. **tests/bootstrap.php**: Write it in the following order.
    1. Load `vendor/autoload.php`
-   2. Fix the test authentication environment variables with `putenv()`. Defining them as constants lets you also pass them when starting the server for Feature tests
-   3. Load the entry point file
+   2. Fix the environment variables the tests need (such as credentials) with `putenv()`. Defining them as constants lets you also pass them when starting the server for Feature tests
+   3. If any file defines functions under test but is not covered by autoload, load it
 6. **Exclusions**: Add `/.phpunit.cache/` to `.gitignore`; if `.dockerignore` exists, add `.phpunit.cache` and `.phpunit.result.cache`.
-7. **Docker**: Run `composer install` in the `dev` stage of the `Dockerfile`. In `docker-compose.yml`, make `/app/vendor` an anonymous volume so it is not overwritten by the host's `vendor/`. The `prod` stage must not include `vendor/` or `tests/`.
+7. **Docker**: Run `composer install` in the `dev` stage of the `Dockerfile`. In `docker-compose.yml`, make the container's `vendor/` (e.g. `/app/vendor`) an anonymous volume so it is not overwritten by the host's `vendor/`. The `prod` stage must not include `vendor/` or `tests/`.
 8. **CI** (`.github/workflows/phpunit.yml`):
    - `container: php:${{ matrix.php-version }}-cli`, with the matrix ranging from the lower bound in `composer.json` to the latest
    - Install `git` and `unzip` via `apt`, and install Composer with a pinned version and SHA256
@@ -62,7 +62,7 @@ Read the source code to identify behaviors, with one behavior = one test case.
    - Conditions under which exceptions are thrown
    - Side effects: `exit` `header()` `http_response_code()` `error_log()` `putenv()`/`getenv()`
    - State: `static` variables, `global` / `$GLOBALS`, top-level code executed on load
-   - Security: authentication success/failure, unknown users, path traversal, timing differences (OWASP ASVS perspective in REVIEW.md)
+   - Security: Include the OWASP ASVS perspective, such as input validation, authentication and authorization, cryptography, session management, and CSRF/XSS/SQL injection countermeasures.
 2. **Create the case list first**: Summarize in a table of "Target / Condition / Expected result / Type (see table below)", check for gaps in normal, error, and boundary cases, then write the code.
 
 | Nature of the target | Type | Location | How to write |
@@ -72,14 +72,15 @@ Read the source code to identify behaviors, with one behavior = one test case.
 | Throws exceptions | Unit | `tests/Unit` | Place `expectException()` before the call |
 | Paths involving `exit` / `header()` / status codes (auth failure, 404) | Feature | `tests/Feature` | Start the PHP built-in server and verify over HTTP |
 | Code executed on load | Unit / Feature | Both | Start a child process with `proc_open()` and check the exit code, or start the server with different environment variables |
-| Behavior in the production image | E2E | `tests/e2e/*.hurl` | Outside the scope of PHPUnit |
+| Behavior in the production image | E2E | Existing E2E tests | Outside the scope of PHPUnit |
 
 ## Writing Test Code
 
 ### Common Conventions
 
 - `namespace Tests\Unit;` / `namespace Tests\Feature;`, `final class XxxTest extends TestCase`
-- Add a docblock to the class describing the target file and reasons such as running in a separate process (Readability in REVIEW.md)
+- Add a docblock to the class describing the target file and reasons such as running in a separate process
+- Readability: Add phpDocumentor-style doc comments and specify type hints where needed
 - Method names describe the behavior in English (`testReturnsNotFoundForUnknownRoute`), with return type `: void`
 - Separate Arrange, Act, and Assert with blank lines
 - Use strict `assertSame()` for comparisons. For JSON, use `assertJsonStringEqualsJsonString()`
@@ -113,12 +114,12 @@ public function testReturnsNameForKnownId(int $id, string $name): void
 ### Exceptions
 
 ```php
-#[DataProvider('invalidEnvProvider')]
-public function testThrowsForInvalidEnv(array $hashes, array $env): void
+#[DataProvider('invalidConfigProvider')]
+public function testThrowsForInvalidConfig(array $config): void
 {
-   $this->expectException(RuntimeException::class);
+   $this->expectException(InvalidArgumentException::class);
 
-   addEnvAccount($hashes, $env);
+   loadConfig($config);
 }
 ```
 
@@ -137,7 +138,7 @@ public function testTranslatesToJapanese(): void
 
 ### Over HTTP (Feature)
 
-- In `setUpBeforeClass()`, find a free port, start the server with `proc_open([PHP_BINARY, '-S', '127.0.0.1:' . $port, '-t', 'public'], ...)`, and wait until it accepts connections. In `tearDownAfterClass()`, call `proc_terminate()` + `proc_close()`.
+- In `setUpBeforeClass()`, find a free port, start the server with `proc_open([PHP_BINARY, '-S', '127.0.0.1:' . $port, '-t', $docRoot], ...)` (`$docRoot` is the document root, e.g. `public`), and wait until it accepts connections. In `tearDownAfterClass()`, call `proc_terminate()` + `proc_close()`.
 - Choose where to discard stdout / stderr by OS (`NUL` on Windows, `/dev/null` otherwise).
 - Send requests with curl and verify the status, headers, and body.
 
@@ -157,12 +158,12 @@ public function testRejectsRequestWithoutCredentials(): void
 ### Child Process Exit Code
 
 ```php
-public function testCliExitsNonZeroForInvalidEnv(): void
+public function testCliExitsNonZeroWithoutRequiredEnv(): void
 {
-   $env = array_merge(getenv(), ['HOVELAPI_AUTH_USER' => 'alice']);
-   unset($env['HOVELAPI_AUTH_PASSWORD_HASH']);
+   $env = getenv();
+   unset($env['APP_REQUIRED_SETTING']);
    $null = PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null';
-   $command = [PHP_BINARY, dirname(__DIR__, 2) . '/app/framework/auth.php'];
+   $command = [PHP_BINARY, dirname(__DIR__, 2) . '/bin/console.php'];
 
    $process = proc_open($command, [1 => ['file', $null, 'w'], 2 => ['file', $null, 'w']], $pipes, null, $env);
 
@@ -174,11 +175,5 @@ public function testCliExitsNonZeroForInvalidEnv(): void
 
 - **`exit` and exit codes**: In PHP, `exit('string')` exits with code 0. If an `exit` with a string runs during bootstrap, the run is treated as a success with zero tests and CI turns green. Always check the exit code.
 - **Strict settings**: Because `failOnWarning` and the like are enabled, even a single Warning / Notice / Deprecation causes failure. Check what the existing code emits at the time of introduction.
-- **PHP version consistency**: `composer.lock` is resolved with the local PHP. Confirm that install also works on the lowest version in the CI matrix (since `config.platform` is not set).
+- **PHP version consistency**: `composer.lock` is resolved with the local PHP. If `config.platform` is not set, confirm that install also works on the lowest version in the CI matrix.
 - **Shell in container jobs**: In jobs with `container:`, the default shell for `run` is `sh`. Add `shell: bash` to steps that use bash syntax such as `mapfile` or `<<<`.
-
-## Evaluation Criteria
-
-- Security: Include the OWASP ASVS perspective.
-- Usability: The criterion is achieving a score of 100 in each of Lighthouse's "Accessibility" and "Best Practices" categories.
-- Readability: The criteria are whether the code includes phpDocumentor-style doc comments and whether type hints are specified where needed.
