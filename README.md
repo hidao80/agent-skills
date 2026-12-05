@@ -25,6 +25,8 @@ A collection of reusable Agent Skills (`SKILL.md` + reference files) for AI codi
 
 - **modernize-repo:** Modernizes JavaScript/TypeScript, Python, and PHP repositories with multi-stage Dockerfiles, GitHub Actions (lint, test, audit, E2E, Docker build, Dependabot) pinned to commit hashes via pinact, Playwright E2E tests, and an updated README.
 - **setup-act:** Analyzes GitHub Actions workflows and generates the matching local [`act`](https://github.com/nektos/act) configuration (runner images, Docker socket, secret scaffolding, task runner shortcuts).
+- **e2e-test:** Plans and builds Playwright E2E tests for any screen — proposes a test item list for approval first, keeps secrets in environment variables, and skips destructive cases unless explicitly allowed.
+- **phpunit-setup:** Introduces PHPUnit into a PHP project (Composer scripts, `phpunit.xml`, bootstrap, Docker, GitHub Actions) and designs test cases and PHPUnit test code from the source, without changing the implementation code.
 - **make-lp:** Builds a static, build-free landing page (`docs/index.html`) with light/dark themes, OGP, JSON-LD, a Twemoji favicon, and 6-language support via `multilanguagejs`.
 - **make-social-preview:** Generates a 1280×640 social preview image (`social-preview.svg` plus PNG) with inline Twemoji vectors.
 
@@ -91,10 +93,13 @@ Then ask the agent in natural language, e.g. "Suggest a commit message" or "Run 
 ├── skills/                      # Distributed skills (English)
 │   ├── code-analyze/
 │   ├── commit-msg/
+│   ├── e2e-test/
+│   │   └── references/          # 01-overall-flow.md … 07-what-to-record-in-TESTING.md
 │   ├── make-lp/
 │   ├── make-social-preview/
 │   ├── modernize-repo/
 │   │   └── references/          # js.md / php.md / python.md / readme.md
+│   ├── phpunit-setup/
 │   ├── sbi-feedback/
 │   ├── setup-act/
 │   ├── update-adr/
